@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""
+code-secure-proxy - small allowlisting HTTP/HTTPS proxy on a Unix socket.
+
+Started by code-secure on the host, outside the container. The container
+has no network of its own (apptainer --net --network none); its only way
+out is this socket, forwarded to 127.0.0.1:3128 by socat inside the
+container.
+
+  * HTTPS: CONNECT host:443 is allowed only if host matches the allowlist.
+    TLS is not terminated or inspected; filtering is by hostname only.
+  * HTTP:  absolute-form requests (GET http://host/...) to allowed hosts,
+    one request per connection, so a kept-alive connection cannot be
+    reused for another host.
+  * DNS is resolved here, on the host. The container needs no resolver.
+
+Allowlist format (one entry per line, # comments):
+    api.anthropic.com      exact host
+    *.githubcopilot.com    any subdomain (not the bare domain)
+
+Python 3.6+ standard library only.
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+import time
+from urllib.parse import urlsplit
+
+ALLOWED_PORTS = {80, 443}
+HEAD_LIMIT = 64 * 1024
+
+
+def log(msg):
+    sys.stderr.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    sys.stderr.flush()
+
+
+def load_allowlist(paths):
+    exact, suffixes = set(), []
+    for path in paths:
+        try:
+            with open(path) as f:
+                for line in f:
+                    entry = line.split("#", 1)[0].strip().lower().rstrip(".")
+                    if not entry:
+                        continue
+                    if entry.startswith("*."):
+                        suffixes.append(entry[1:])      # ".example.com"
+                    else:
+                        exact.add(entry)
+        except FileNotFoundError:
+            pass
+    return exact, tuple(suffixes)
+
+
+class Proxy:
+    def __init__(self, exact, suffixes):
+        self.exact, self.suffixes = exact, suffixes
+
+    def allowed(self, host, port):
+        host = host.lower().rstrip(".")
+        if port not in ALLOWED_PORTS:
+            return False
+        return host in self.exact or (bool(self.suffixes) and host.endswith(self.suffixes))
+
+    async def pipe(self, reader, writer):
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                writer.write(data)
+                await writer.drain()
+        except (ConnectionError, OSError, asyncio.CancelledError):
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def reply(writer, status, text):
+        body = (text + "\n").encode()
+        writer.write(("HTTP/1.1 %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n"
+                      "Connection: close\r\n\r\n" % (status, len(body))).encode() + body)
+
+    async def handle(self, creader, cwriter):
+        try:
+            head = await asyncio.wait_for(creader.readuntil(b"\r\n\r\n"), 30)
+        except Exception:
+            cwriter.close()
+            return
+        if len(head) > HEAD_LIMIT:
+            cwriter.close()
+            return
+
+        lines = head.decode("latin-1").split("\r\n")
+        try:
+            method, target, version = lines[0].split(" ", 2)
+        except ValueError:
+            self.reply(cwriter, "400 Bad Request", "bad request line")
+            cwriter.close()
+            return
+
+        connect = method.upper() == "CONNECT"
+        try:
+            if connect:
+                host, _, port = target.rpartition(":")
+                host, port = host.strip("[]"), int(port)
+            else:
+                url = urlsplit(target)
+                if url.scheme != "http" or not url.hostname:
+                    raise ValueError
+                host, port = url.hostname, url.port or 80
+        except ValueError:
+            self.reply(cwriter, "400 Bad Request", "unsupported proxy request")
+            cwriter.close()
+            return
+
+        if not self.allowed(host, port):
+            log("DENY  %s %s:%d" % (method, host, port))
+            self.reply(cwriter, "403 Forbidden",
+                       "code-secure: %s is not on the network allowlist" % host)
+            cwriter.close()
+            return
+
+        try:
+            ureader, uwriter = await asyncio.wait_for(asyncio.open_connection(host, port), 15)
+        except Exception as e:
+            log("FAIL  %s %s:%d (%s)" % (method, host, port, e))
+            self.reply(cwriter, "502 Bad Gateway", "cannot reach %s" % host)
+            cwriter.close()
+            return
+
+        log("ALLOW %s %s:%d" % (method, host, port))
+        if connect:
+            cwriter.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        else:
+            # Rewrite to origin-form, drop hop-by-hop/proxy headers, force close.
+            path = url.path or "/"
+            if url.query:
+                path += "?" + url.query
+            headers = [h for h in lines[1:] if h and not h.lower().startswith(
+                ("proxy-", "connection:", "keep-alive:"))]
+            req = "%s %s %s\r\n%s\r\nConnection: close\r\n\r\n" % (
+                method, path, version, "\r\n".join(headers))
+            uwriter.write(req.encode("latin-1"))
+        await asyncio.gather(self.pipe(creader, uwriter), self.pipe(ureader, cwriter))
+
+
+async def watch_parent(pid):
+    # Exit when the code-secure session that started us is gone.
+    while True:
+        await asyncio.sleep(5)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            log("parent %d gone, exiting" % pid)
+            os._exit(0)
+        except PermissionError:
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--socket", required=True, help="Unix socket path to listen on")
+    ap.add_argument("--allowlist", action="append", default=[], help="allowlist file (repeatable)")
+    ap.add_argument("--parent", type=int, help="exit when this PID is gone")
+    ap.add_argument("--check", metavar="HOST", help="print whether HOST:443 is allowed and exit")
+    args = ap.parse_args()
+
+    exact, suffixes = load_allowlist(args.allowlist)
+    proxy = Proxy(exact, suffixes)
+    if args.check:
+        ok = proxy.allowed(args.check, 443)
+        print("allowed" if ok else "denied")
+        sys.exit(0 if ok else 1)
+
+    if not exact and not suffixes:
+        log("warning: allowlist is empty, everything will be denied")
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    old_umask = os.umask(0o077)
+    server = loop.run_until_complete(asyncio.start_unix_server(proxy.handle, path=args.socket))
+    os.umask(old_umask)
+    log("listening on %s (%d hosts, %d domains)" % (args.socket, len(exact), len(suffixes)))
+    if args.parent:
+        loop.create_task(watch_parent(args.parent))
+    try:
+        loop.run_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+        try:
+            os.unlink(args.socket)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

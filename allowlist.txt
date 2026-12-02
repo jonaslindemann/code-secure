@@ -1,0 +1,49 @@
+# code-secure network allowlist (site-wide)
+#
+# Hosts that VS Code and the AI extensions in the sandbox may reach.
+# Everything else is refused by code-secure-proxy and logged in
+# ~/.code-secure/logs/<id>-proxy.log as "DENY". Users can add hosts in
+# ~/.code-secure/allowlist.txt (outside the sandbox, so an agent cannot
+# change it).
+#
+#   host.example.com     exact host
+#   *.example.com        any subdomain (not example.com itself)
+#
+# This is a starting point. Check it against the vendors' published network
+# requirements (e.g. GitHub's "Copilot allowlist reference") and tighten
+# or extend it from the DENY lines in the logs.
+
+# --- VS Code Marketplace (extension install/update) -----------------------
+marketplace.visualstudio.com
+*.gallery.vsassets.io
+*.vscode-cdn.net
+*.vscode-unpkg.net
+vscode.dev
+*.vscode.dev
+
+# --- GitHub sign-in and GitHub Copilot -------------------------------------
+github.com
+api.github.com
+github.githubassets.com
+avatars.githubusercontent.com
+*.githubcopilot.com
+copilot-proxy.githubusercontent.com
+origin-tracker.githubusercontent.com
+
+# --- Anthropic (Claude Code extension) -------------------------------------
+api.anthropic.com
+claude.ai
+claude.com
+*.claude.com
+console.anthropic.com
+
+# --- OpenAI (Codex extension) ----------------------------------------------
+api.openai.com
+auth.openai.com
+chatgpt.com
+*.chatgpt.com
+
+# --- Optional: package indexes, if agents should install packages ---------
+# pypi.org
+# files.pythonhosted.org
+# registry.npmjs.org

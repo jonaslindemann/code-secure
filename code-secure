@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+#
+# code-secure - VS Code in an Apptainer sandbox, for working with AI agents
+# (GitHub Copilot, Claude Code, Codex, ...) on an HPC system.
+#
+#   cd ~/projects/myproj
+#   code-secure .            # same usage as the normal `code` command
+#
+# What the sandbox gives you:
+#   * Files: only the current directory is visible, mounted at /work.
+#     Your real $HOME, /tmp, project/scratch areas and SSH keys are not.
+#   * Network: by default no direct network at all. Traffic goes through
+#     code-secure-proxy on the host, which only lets through hosts on the
+#     allowlist (VS Code Marketplace, the AI vendors' APIs, ...).
+#   * State: VS Code settings, extensions and agent logins live in a private
+#     home, $CODE_SECURE_HOME (default ~/.code-secure), not in ~/.vscode.
+#
+# Environment:
+#   CODE_SECURE_SIF        container image
+#   CODE_SECURE_HOME       private state directory      (default ~/.code-secure)
+#   CODE_SECURE_ALLOWLIST  site-wide network allowlist  (default next to the image)
+#   CODE_SECURE_NET        default network mode         (default filtered)
+#
+# The implementation is in the code_secure package next to this script.
+# Python 3.6+ standard library only.
+
+import os
+import sys
+
+if sys.version_info < (3, 6):
+    sys.exit("code-secure: Python 3.6 or newer is required")
+
+_entry = os.path.realpath(__file__)
+sys.path.insert(0, os.path.dirname(_entry))
+
+from code_secure.launcher import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], _entry))

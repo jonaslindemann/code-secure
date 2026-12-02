@@ -1,0 +1,19 @@
+{
+    "AllowedExtensions": {
+        "*": false,
+        "github.copilot": true,
+        "github.copilot-chat": true,
+        "anthropic.claude-code": true,
+        "openai.chatgpt": true,
+        "ms-python.python": true,
+        "ms-python.vscode-pylance": true,
+        "ms-python.debugpy": true,
+        "ms-toolsai.jupyter": true,
+        "ms-vscode.cpptools": true,
+        "ms-vscode.cmake-tools": true,
+        "ms-vscode-remote": false
+    },
+    "UpdateMode": "none",
+    "ExtensionsAutoUpdate": false,
+    "TelemetryLevel": "off"
+}

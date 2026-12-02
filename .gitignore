@@ -3,6 +3,10 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# Containers
+
+*.sif
+
 # C extensions
 *.so
 

@@ -1,0 +1,88 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+%labels
+    Description  VS Code sandbox for AI agents on HPC desktops (code-secure)
+    Maintainer   LUNARC
+
+%files
+    vscode-policy.json /etc/vscode/policy.json
+
+%post
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl gpg locales socat \
+        git less nano \
+        python3 python3-venv python3-pip build-essential \
+        fonts-dejavu-core xdg-utils dbus-x11
+
+    # --- VS Code ----------------------------------------------------------
+    # Pin a version for reproducible images, e.g. code=1.106.2-*
+    curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
+        | gpg --dearmor -o /usr/share/keyrings/microsoft.gpg
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/code stable main" \
+        > /etc/apt/sources.list.d/vscode.list
+
+    # --- Firefox (Mozilla's apt repo; Ubuntu's package is only a snap stub) --
+    # Sign-in flows for Copilot, Claude and Codex open a browser and often
+    # call back to http://localhost:<port>. The container has its own network
+    # namespace, so that callback only works if the browser runs in here too.
+    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+        -o /usr/share/keyrings/packages.mozilla.org.asc
+    echo "deb [signed-by=/usr/share/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" \
+        > /etc/apt/sources.list.d/mozilla.list
+    printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
+        > /etc/apt/preferences.d/mozilla
+
+    apt-get update
+    apt-get install -y code firefox
+
+    # No self-updates from inside the sandbox.
+    rm -f /etc/apt/sources.list.d/vscode.list /etc/apt/sources.list.d/mozilla.list
+
+    # --- vscode:// URL handler ----------------------------------------------
+    # After a browser sign-in, the page redirects to vscode://... The stock
+    # handler would start a *new* VS Code with the default profile; this one
+    # passes the running instance's data dirs (set by code-secure).
+    cat > /usr/local/bin/code-secure-url-handler <<'EOF'
+#!/bin/sh
+exec /usr/bin/code --user-data-dir "$CS_UDD" --extensions-dir "$CS_EXT" \
+     --password-store=basic --open-url "$@"
+EOF
+    chmod 755 /usr/local/bin/code-secure-url-handler
+    # Our own .desktop entry for vscode:// links, independent of how the
+    # VS Code package names its .desktop files.
+    cat > /usr/share/applications/code-secure-url-handler.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=VS Code URL Handler (code-secure)
+Exec=/usr/local/bin/code-secure-url-handler %U
+NoDisplay=true
+MimeType=x-scheme-handler/vscode;
+DESKTOP
+    # Stop the VS Code package's own .desktop files from claiming vscode:// links.
+    for f in /usr/share/applications/code*.desktop; do
+        [ "$f" = /usr/share/applications/code-secure-url-handler.desktop ] && continue
+        sed -i 's|x-scheme-handler/vscode;||' "$f"
+    done
+    mkdir -p /etc/xdg
+    printf '[Default Applications]\nx-scheme-handler/vscode=code-secure-url-handler.desktop\nx-scheme-handler/http=firefox.desktop\nx-scheme-handler/https=firefox.desktop\ntext/html=firefox.desktop\n' \
+        > /etc/xdg/mimeapps.list
+    update-desktop-database /usr/share/applications 2>/dev/null || true
+
+    # --- Optional: pre-installed, curated extensions --------------------------
+    # mkdir -p /opt/vscode-extensions
+    # code --no-sandbox --user-data-dir /tmp/u --extensions-dir /opt/vscode-extensions \
+    #      --install-extension github.copilot-chat --install-extension anthropic.claude-code
+    # chmod -R a+rX /opt/vscode-extensions
+
+    sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+%environment
+    export LANG=en_US.UTF-8
+    export LC_ALL=en_US.UTF-8
+
+%runscript
+    exec /usr/bin/code "$@"
